@@ -74,6 +74,8 @@ namespace {
     struct SState {
         bool                              active = false;
         std::string                       typed;
+        size_t                            sel  = 0; // index among the visible cards: the one Enter opens
+        size_t                            cols = 1; // grid columns as last drawn, for arrow-key movement
         std::vector<SEntry>               entries;
         std::vector<HyprSwitch::SMatch>   matches;
         PHLMONITORREF                     monitor;
@@ -144,6 +146,7 @@ namespace {
             return;
         g_state->monitor = mon;
         g_state->typed.clear();
+        g_state->sel = 0;
         g_state->texCache.clear();
         rebuildEntries();
         if (g_state->entries.empty())
@@ -175,11 +178,18 @@ namespace {
         const auto before = g_state->typed;
         g_state->typed += c;
         refilter();
-        if (HyprSwitch::countMatched(g_state->matches) == 0) { // dead end: ignore the key
+        if (HyprSwitch::countMatched(g_state->matches) == 0) { // dead end: ignore the key...
             g_state->typed = before;
             refilter();
+            // ...unless it is a digit and there is a card with that number (see the badges on duplicate names)
+            if (c >= '1' && c <= '9') {
+                const auto vis = visible();
+                if ((size_t)(c - '1') < vis.size())
+                    select(g_state->entries[vis[c - '1']]);
+            }
             return;
         }
+        g_state->sel = 0;
         const auto vis = visible();
         if (vis.size() == 1) { // only one left: that's the one
             select(g_state->entries[vis.front()]);
@@ -273,6 +283,13 @@ namespace {
             const size_t maxCols = std::max<size_t>(1, (size_t)((monW * 0.7F - 2 * PANEL_PAD + GAP) / (CARD_W + GAP)));
             const size_t cols    = std::min<size_t>(total, std::min<size_t>(maxCols, MAX_COLS));
             const size_t rows    = (n + cols - 1) / cols;
+            g_state->cols        = cols;
+            g_state->sel         = std::min(g_state->sel, n - 1);
+            // duplicate names (two kitty windows...) get number badges: press 1-9 to open that card
+            bool dupes = false;
+            for (size_t i = 0; i < n && !dupes; ++i)
+                for (size_t j = i + 1; j < n; ++j)
+                    dupes |= g_state->entries[vis[i]].cand.name == g_state->entries[vis[j]].cand.name;
 
             const float  baseW = cols * CARD_W + (cols - 1) * GAP + 2 * PANEL_PAD;
             const float  baseH = SEARCH_H + rows * CARD_H + (rows - 1) * GAP + 2 * PANEL_PAD;
@@ -317,7 +334,7 @@ namespace {
                 const float  rowOffset = (cols - inRow) * (cw + gap) / 2.F;
                 const float  cx = px0 + pad + rowOffset + c * (cw + gap), cy = py0 + sh + pad + r * (ch + gap);
 
-                if (slot == 0) // the card Enter would pick, like vicinae's selected row
+                if (slot == g_state->sel) // the card Enter opens, like vicinae's selected row
                     g_pHyprOpenGL->renderRect(ctx, box(cx, cy, cw, ch), COL_SELECT, {.round = (int)std::round(CARD_ROUNDING * k * S)});
 
                 const float ip = 12.F * k;
@@ -372,6 +389,10 @@ namespace {
                 const float nameBottom = (baselineY / S) + 0.23F * (bigTex ? bigTex->m_size.y / S : 0.F);
                 put(text(e.title, COL_SUBTLE, (int)std::round(TITLE_PT * k * S), maxW), tx, nameBottom + 1.F * k);
                 put(text(e.place, COL_PLACEHOLDER, (int)std::round(PLACE_PT * k * S), maxW), tx, cy + ch - 20.F * k);
+                if (dupes && slot < 9) { // number badge, top right
+                    if (const auto tex = text(std::to_string(slot + 1), COL_ACCENT, (int)std::round(NAME_PT * k * S)))
+                        put(tex, cx + cw - ip - tex->m_size.x / S, cy + 8.F * k);
+                }
             }
             return {};
         }
@@ -396,6 +417,33 @@ namespace {
 
     // ---- input -----------------------------------------------------------------------------------
 
+    // Tab / Shift+Tab / arrows move the selection (the card Enter opens). Wraps around.
+    void moveSelection(xkb_keysym_t sym) {
+        const size_t n = visible().size();
+        if (n == 0)
+            return;
+        const long cols = (long)std::max<size_t>(1, g_state->cols);
+        long       d    = 0;
+        switch (sym) {
+            case XKB_KEY_Tab:
+            case XKB_KEY_Right:
+            case XKB_KEY_KP_Right: d = 1; break;
+            case XKB_KEY_ISO_Left_Tab:
+            case XKB_KEY_Left:
+            case XKB_KEY_KP_Left: d = -1; break;
+            case XKB_KEY_Down:
+            case XKB_KEY_KP_Down: d = cols; break;
+            case XKB_KEY_Up:
+            case XKB_KEY_KP_Up: d = -cols; break;
+            default: return;
+        }
+        long next = (long)std::min(g_state->sel, n - 1) + d;
+        if (std::abs(d) > 1 && (next < 0 || next >= (long)n)) // vertical: stay put at the edge instead of wrapping oddly
+            next = (long)std::min(g_state->sel, n - 1);
+        g_state->sel = (size_t)(((next % (long)n) + (long)n) % (long)n);
+        damage();
+    }
+
     bool onKey(const IKeyboard::SKeyEvent& ev) {
         if (!g_state->active)
             return false;
@@ -417,18 +465,38 @@ namespace {
         } else if (sym == XKB_KEY_BackSpace) {
             if (!g_state->typed.empty()) {
                 g_state->typed.pop_back();
+                g_state->sel = 0;
                 refilter();
                 damage();
             }
         } else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
             if (const auto vis = visible(); !vis.empty())
-                select(g_state->entries[vis.front()]);
+                select(g_state->entries[vis[std::min(g_state->sel, vis.size() - 1)]]);
+        } else if (sym == XKB_KEY_Tab || sym == XKB_KEY_ISO_Left_Tab || sym == XKB_KEY_Left || sym == XKB_KEY_Right || sym == XKB_KEY_Up || sym == XKB_KEY_Down || sym == XKB_KEY_KP_Left ||
+                   sym == XKB_KEY_KP_Right || sym == XKB_KEY_KP_Up || sym == XKB_KEY_KP_Down) {
+            moveSelection(sym);
         } else {
             char buf[8] = {};
             if (xkb_keysym_to_utf8(sym, buf, sizeof(buf)) == 2 /* one byte + NUL */ && std::isalnum((unsigned char)buf[0]))
                 typeChar((char)std::tolower((unsigned char)buf[0]));
         }
         return true; // modal: nothing reaches the windows underneath
+    }
+
+    // hl.plugin.hyprswitch.move("next"|"prev"|"left"|"right"|"up"|"down") and .confirm(): same as the keys. For scripting and tests.
+    int moveLua(lua_State* L) {
+        const char* s = lua_tostring(L, 1);
+        if (!s || !g_state->active)
+            return 0;
+        const std::string d = s;
+        moveSelection(d == "next" ? XKB_KEY_Tab : d == "prev" ? XKB_KEY_ISO_Left_Tab : d == "left" ? XKB_KEY_Left : d == "right" ? XKB_KEY_Right : d == "up" ? XKB_KEY_Up : XKB_KEY_Down);
+        return 0;
+    }
+
+    int confirmLua(lua_State*) {
+        if (const auto vis = visible(); g_state->active && !vis.empty())
+            select(g_state->entries[vis[std::min(g_state->sel, vis.size() - 1)]]);
+        return 0;
     }
 
     SDispatchResult toggleDispatch(std::string) {
@@ -475,6 +543,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     HyprlandAPI::addDispatcherV2(PHANDLE, "hyprswitch", toggleDispatch);
     HyprlandAPI::addLuaFunction(PHANDLE, "hyprswitch", "toggle", toggleLua);
     HyprlandAPI::addLuaFunction(PHANDLE, "hyprswitch", "type", typeLua);
+    HyprlandAPI::addLuaFunction(PHANDLE, "hyprswitch", "move", moveLua);
+    HyprlandAPI::addLuaFunction(PHANDLE, "hyprswitch", "confirm", confirmLua);
 
     static auto keyListener = Event::bus()->m_events.input.keyboard.key.listen([](IKeyboard::SKeyEvent ev, Event::SCallbackInfo& info) { info.cancelled = onKey(ev); });
 

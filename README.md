@@ -7,7 +7,10 @@ to narrow it down. When one window is left it is focused and the grid closes.
 - `c` shows chromium and google-chrome; `ch` still both; `chromi` focuses chromium.
 - `wh` focuses WhatsApp (also works for Chrome PWAs: the name is taken from the class).
 - Each card shows the app icon (from its `.desktop` entry and your icon themes) and the first letter of its name big and in the accent colour: that is the key to press. `google-chrome` is shown as `chrome`.
-- Backspace removes a letter, Enter picks the highlighted (first) card, Esc or a click cancels.
+- Backspace removes a letter, Esc or a click cancels.
+- Enter opens the highlighted card (the first one at first). Tab, Shift+Tab and the arrow keys move the highlight.
+- Several windows of the same app (two kitty windows): they all stay in the grid and get number badges.
+  Press `1` to `9` to open that card, or move the highlight and press Enter. Cards are ordered most recently used first.
 - A key that would match nothing is ignored.
 - Matching uses the start of each word in the app's class name. Window titles are only
   consulted when nothing matches by class.
@@ -33,7 +36,7 @@ hyprpm enable hyprSwitch
 hl.bind("SUPER + Z", function() hl.plugin.hyprswitch.toggle() end)
 ```
 
-`hl.plugin.hyprswitch.type("wh")` feeds letters as if typed, handy for scripting and tests.
+`hl.plugin.hyprswitch.type("wh")`, `.move("next")` and `.confirm()` act like the keys, handy for scripting and tests.
 With a hyprlang config the dispatcher is `hyprswitch`: `bind = SUPER, Z, hyprswitch`.
 
 ## Look
