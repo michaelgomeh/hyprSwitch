@@ -15,6 +15,18 @@ to narrow it down. When one window is left it is focused and the grid closes.
 - Matching uses the start of each word in the app's class name. Window titles are only
   consulted when nothing matches by class.
 
+## Workspaces and the mouse
+
+- The popup has the hyprSwitch wordmark on top, then the search field, then one row per workspace with that workspace's windows as a grid of cards. Typing hides rows with no match.
+- Special workspaces appear as "Hidden · name" rows; focusing a window there reveals it.
+- Hover a card to select it (same as the arrow keys), click to open it.
+- Each card has a `×` button that closes its window.
+- Drag a card onto another workspace row to move the window there. Click a row header to switch to that workspace.
+- `+ New workspace` adds an empty row (next free number). Drop a window on it or click its header and Hyprland creates the workspace.
+- Clicking outside the panel dismisses it, as does Esc.
+
+Scripting helpers: `hl.plugin.hyprswitch.`.newworkspace()`, `.moveselected("2")`.
+
 Windows on special workspaces are listed as "hidden (special:name)" and focusing them reveals them.
 Hyprland has no real minimize state, so this is what "minimized" means here.
 
