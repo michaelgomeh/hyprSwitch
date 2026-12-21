@@ -1,0 +1,46 @@
+# hyprSwitch
+
+A keyboard window switcher for Hyprland. Press a hotkey, get a grid of every open window
+(including ones on other workspaces and special workspaces), type the start of an app name
+to narrow it down. When one window is left it is focused and the grid closes.
+
+- `c` shows chromium and google-chrome; `ch` still both; `chromi` focuses chromium.
+- `wh` focuses WhatsApp (also works for Chrome PWAs: the name is taken from the class).
+- Backspace removes a letter, Enter picks the highlighted (first) card, Esc or a click cancels.
+- A key that would match nothing is ignored.
+- Matching uses the start of each word in the app's class name. Window titles are only
+  consulted when nothing matches by class.
+
+Windows on special workspaces are listed as "hidden (special:name)" and focusing them reveals them.
+Hyprland has no real minimize state, so this is what "minimized" means here.
+
+Inspired by [zakk4223/hyprland-easymotion](https://github.com/zakk4223/hyprland-easymotion);
+the code is new and written for the Hyprland 0.57 plugin API.
+
+## Install
+
+```sh
+hyprpm update
+hyprpm add /path/to/hyprSwitch      # or a git URL
+hyprpm enable hyprSwitch
+```
+
+## Bind it (Lua config)
+
+```lua
+hl.bind("SUPER + Z", function() hl.plugin.hyprswitch.toggle() end)
+```
+
+`hl.plugin.hyprswitch.type("wh")` feeds letters as if typed, handy for scripting and tests.
+With a hyprlang config the dispatcher is `hyprswitch`: `bind = SUPER, Z, hyprswitch`.
+
+## Look
+
+Colours, font and card size are constants at the top of `main.cpp`; edit and rebuild.
+
+## Develop
+
+```sh
+make test   # unit tests for the matching logic (no Hyprland needed)
+make all    # build against the headers pkg-config finds
+```

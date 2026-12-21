@@ -1,0 +1,11 @@
+[repository]
+name = "hyprSwitch"
+authors = ["Michael Gomeh"]
+
+[hyprSwitch]
+description = "Keyboard window switcher: a grid of open windows, type the start of an app name to narrow it down"
+authors = ["Michael Gomeh"]
+output = "hyprSwitch.so"
+build = [
+	"make all"
+]
