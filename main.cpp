@@ -19,6 +19,10 @@
 #include <format>
 #include <map>
 
+#include <cairo/cairo.h>
+#include <librsvg/rsvg.h>
+
+#include "icons.hpp"
 #include "matching.hpp"
 
 using namespace Render::GL;
@@ -29,8 +33,11 @@ namespace {
 
     // ---- look & feel: Shizuku palette (matches dotfiles/vicinae/shizuku.toml), edit and rebuild --------
     constexpr const char* FONT           = "JetBrains Mono";
-    constexpr float       CARD_W         = 250.F; // logical px
-    constexpr float       CARD_H         = 76.F;
+    constexpr float       CARD_W         = 280.F; // logical px
+    constexpr float       CARD_H         = 84.F;
+    constexpr float       ICON_SIZE      = 36.F;
+    constexpr float       ICON_GAP       = 12.F;
+    constexpr size_t      MAX_NAME_CHARS = 16;
     constexpr float       GAP            = 4.F;
     constexpr float       PANEL_PAD      = 8.F;
     constexpr float       SEARCH_H       = 48.F;
@@ -38,6 +45,7 @@ namespace {
     constexpr int         CARD_ROUNDING  = 6;
     constexpr int         MAX_COLS       = 3;
     constexpr float       NAME_PT        = 15.F;
+    constexpr float       NAME_BIG_PT    = 26.F; // the first letter: the key to press
     constexpr float       TITLE_PT       = 10.5F;
     constexpr float       PLACE_PT       = 9.F;
     constexpr float       SEARCH_PT      = 14.F;
@@ -59,6 +67,7 @@ namespace {
         std::string            address; // "0x..." as understood by `focuswindow address:`
         std::string            title;
         std::string            place; // "workspace 3" / "hidden (special:foo)"
+        std::string            iconPath;
         HyprSwitch::SCandidate cand;
     };
 
@@ -69,6 +78,7 @@ namespace {
         std::vector<HyprSwitch::SMatch>   matches;
         PHLMONITORREF                     monitor;
         std::map<std::string, SP<Render::ITexture>> texCache;
+        std::unique_ptr<HyprSwitch::CIconResolver>  icons;
     };
 
     UP<SState> g_state;
@@ -95,6 +105,11 @@ namespace {
             e.title   = w->metadata().title();
             e.place   = placeOf(w);
             e.cand    = HyprSwitch::makeCandidate(w->metadata().appID(), e.title);
+            if (!g_state->icons)
+                g_state->icons = std::make_unique<HyprSwitch::CIconResolver>(HyprSwitch::defaultAppDirs(), HyprSwitch::defaultThemeRoots(), std::vector<HyprSwitch::fs::path>{"/usr/share/pixmaps"});
+            e.iconPath = g_state->icons->iconFor(w->metadata().appID());
+            if (e.iconPath.empty())
+                e.iconPath = g_state->icons->iconFor(w->metadata().initialAppID());
             g_state->entries.emplace_back(std::move(e));
         }
     }
@@ -186,6 +201,53 @@ namespace {
         return tex;
     }
 
+    // Renders an icon file (svg or png) into a square texture of `px` pixels. nullptr if it cannot be read.
+    SP<Render::ITexture> iconTexture(const std::string& path, int px) {
+        if (path.empty() || px < 8)
+            return nullptr;
+        const auto key = std::format("icon|{}|{}", path, px);
+        if (auto it = g_state->texCache.find(key); it != g_state->texCache.end())
+            return it->second;
+
+        SP<Render::ITexture> tex;
+        auto*                surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, px, px);
+        auto*                cr   = cairo_create(surf);
+        bool                 ok   = false;
+
+        if (path.ends_with(".svg")) {
+            GError*     err = nullptr;
+            RsvgHandle* h   = rsvg_handle_new_from_file(path.c_str(), &err);
+            if (h) {
+                const RsvgRectangle vp{0, 0, (double)px, (double)px};
+                ok = rsvg_handle_render_document(h, cr, &vp, &err);
+                g_object_unref(h);
+            }
+            if (err)
+                g_error_free(err);
+        } else {
+            auto* img = cairo_image_surface_create_from_png(path.c_str());
+            if (cairo_surface_status(img) == CAIRO_STATUS_SUCCESS) {
+                const double w = cairo_image_surface_get_width(img), h = cairo_image_surface_get_height(img);
+                const double sc = std::min(px / w, px / h);
+                cairo_translate(cr, (px - w * sc) / 2, (px - h * sc) / 2);
+                cairo_scale(cr, sc, sc);
+                cairo_set_source_surface(cr, img, 0, 0);
+                cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+                cairo_paint(cr);
+                ok = true;
+            }
+            cairo_surface_destroy(img);
+        }
+
+        cairo_surface_flush(surf);
+        if (ok)
+            tex = g_pHyprRenderer->createTexture(surf);
+        cairo_destroy(cr);
+        cairo_surface_destroy(surf);
+        g_state->texCache[key] = tex; // cache failures too
+        return tex;
+    }
+
     class COverlayElement : public IPassElement {
       public:
         std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
@@ -258,28 +320,58 @@ namespace {
                 if (slot == 0) // the card Enter would pick, like vicinae's selected row
                     g_pHyprOpenGL->renderRect(ctx, box(cx, cy, cw, ch), COL_SELECT, {.round = (int)std::round(CARD_ROUNDING * k * S)});
 
-                const float ip   = 12.F * k;
-                const int   maxW = (int)std::round((cw - 2 * ip) * S);
+                const float ip = 12.F * k;
 
-                // app name, with the typed part highlighted
-                const auto  namePt = (int)std::round(NAME_PT * k * S);
-                float       nx     = (cx + ip) * S;
-                const float ny     = (cy + 9.F * k) * S;
-                std::string pre = e.cand.name, hit, post;
-                if (!g_state->typed.empty() && m.hitLength > 0 && m.hitStart + m.hitLength <= e.cand.name.size()) {
-                    pre  = e.cand.name.substr(0, m.hitStart);
-                    hit  = e.cand.name.substr(m.hitStart, m.hitLength);
-                    post = e.cand.name.substr(m.hitStart + m.hitLength);
+                // icon (or an empty rounded square, so the grid stays aligned for apps without one)
+                const float iconPx = ICON_SIZE * k;
+                const float iconX = cx + ip, iconY = cy + (ch - iconPx) / 2.F;
+                if (const auto tex = iconTexture(e.iconPath, (int)std::round(iconPx * S)))
+                    put(tex, iconX, iconY);
+                else
+                    g_pHyprOpenGL->renderRect(ctx, box(iconX, iconY, iconPx, iconPx), COL_BORDER, {.round = (int)std::round(CARD_ROUNDING * k * S)});
+
+                const float tx   = iconX + iconPx + ICON_GAP * k;
+                const int   maxW = (int)std::round((cx + cw - ip - tx) * S);
+
+                // name: the first letter big and in the accent colour (that's the key to press), typed part in accent
+                std::string name = e.cand.name;
+                size_t      hitS = m.hitStart, hitL = g_state->typed.empty() ? 0 : m.hitLength;
+                if (name.size() > MAX_NAME_CHARS) {
+                    name = name.substr(0, MAX_NAME_CHARS - 1) + "…";
+                    if (hitS + hitL > MAX_NAME_CHARS - 1)
+                        hitL = 0;
                 }
-                for (auto& [part, col] : {std::pair{pre, COL_TEXT}, std::pair{hit, COL_ACCENT}, std::pair{post, COL_TEXT}}) {
-                    if (const auto tex = text(part, col, namePt, maxW)) {
-                        g_pHyprOpenGL->renderTexture(ctx, tex, CBox{nx, ny, (double)tex->m_size.x, (double)tex->m_size.y}.round(), {.a = 1.F});
-                        nx += tex->m_size.x;
-                    }
+                struct SSeg {
+                    std::string text;
+                    bool        big;
+                    bool        accent;
+                };
+                std::vector<SSeg> segs;
+                for (size_t i = 0; i < name.size(); ++i) {
+                    const bool big = i == 0, accent = big || (i >= hitS && i < hitS + hitL);
+                    if (!segs.empty() && !big && !segs.back().big && segs.back().accent == accent)
+                        segs.back().text += name[i];
+                    else
+                        segs.push_back({std::string(1, name[i]), big, accent});
                 }
 
-                put(text(e.title, COL_SUBTLE, (int)std::round(TITLE_PT * k * S), maxW), cx + ip, cy + 33.F * k);
-                put(text(e.place, COL_PLACEHOLDER, (int)std::round(PLACE_PT * k * S), maxW), cx + ip, cy + ch - 21.F * k);
+                const auto  smallPt  = (int)std::round(NAME_PT * k * S);
+                const auto  bigPt    = (int)std::round(NAME_BIG_PT * k * S);
+                const float BASELINE = 0.77F; // fraction of a text texture's height above its baseline (JetBrains Mono)
+                const auto  bigTex   = text("W", COL_TEXT, bigPt);
+                const float baselineY = (cy + 6.F * k) * S + (bigTex ? bigTex->m_size.y * BASELINE : 0.F);
+                float       nx        = tx * S;
+                for (auto& seg : segs) {
+                    const auto tex = text(seg.text, seg.accent ? COL_ACCENT : COL_TEXT, seg.big ? bigPt : smallPt);
+                    if (!tex)
+                        continue;
+                    g_pHyprOpenGL->renderTexture(ctx, tex, CBox{nx, baselineY - tex->m_size.y * BASELINE, (double)tex->m_size.x, (double)tex->m_size.y}.round(), {.a = 1.F});
+                    nx += tex->m_size.x;
+                }
+
+                const float nameBottom = (baselineY / S) + 0.23F * (bigTex ? bigTex->m_size.y / S : 0.F);
+                put(text(e.title, COL_SUBTLE, (int)std::round(TITLE_PT * k * S), maxW), tx, nameBottom + 1.F * k);
+                put(text(e.place, COL_PLACEHOLDER, (int)std::round(PLACE_PT * k * S), maxW), tx, cy + ch - 20.F * k);
             }
             return {};
         }

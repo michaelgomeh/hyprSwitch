@@ -12,7 +12,7 @@ int main() {
     assert(displayName("org.mozilla.firefox", "") == "firefox");
     assert(displayName("", "My Title") == "my title");
     assert(displayName("chrome-web.whatsapp.com__-Default", "") == "whatsapp");
-    assert(displayName("google-chrome", "") == "google-chrome");
+    assert(displayName("google-chrome", "") == "chrome");
     assert(displayName("chrome-hnpfjngllnobngcgfapefoaidbinmjnm-Default", "WhatsApp Web") == "whatsapp web");
     { auto w = filter({makeCandidate("chrome-hnpfjngllnobngcgfapefoaidbinmjnm-Default", "WhatsApp Web"), makeCandidate("google-chrome", "x")}, "wh");
       assert(w[0].matched && !w[1].matched); }
@@ -21,7 +21,7 @@ int main() {
     // "c": google-chrome, code, chromium; NOT the whatsapp PWA, firefox or kitty
     auto c = filter(s, "c");
     assert(c[0].matched && !c[1].matched && !c[2].matched && !c[3].matched && c[4].matched && c[5].matched);
-    assert(c[0].hitLength == 1 && c[0].hitStart == 7); // "google-[c]hrome"
+    assert(c[0].hitLength == 1 && c[0].hitStart == 0); // "[c]hrome" (google- is dropped)
     // "wh": only the whatsapp PWA by class token
     auto w = filter(s, "wh");
     assert(countMatched(w) == 1 && w[1].matched);

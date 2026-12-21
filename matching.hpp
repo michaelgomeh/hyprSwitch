@@ -80,6 +80,9 @@ namespace HyprSwitch {
         if (useTitle)
             best = raw; // titles keep their dots/spaces; only classes get unpacked
         best = lower(best);
+        // "google-chrome" reads better (and types better) as "chrome"
+        if (!useTitle && best.size() > 7 && best.rfind("google-", 0) == 0)
+            best = best.substr(7);
         return best.empty() ? "window" : best;
     }
 

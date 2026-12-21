@@ -7,7 +7,7 @@ endif
 
 CXXFLAGS ?= -O2
 CXXFLAGS += -shared -fPIC -std=c++2b -Wno-c++11-narrowing
-INCLUDES = `pkg-config --cflags pixman-1 libdrm hyprland libinput libudev wayland-server xkbcommon`
+INCLUDES = `pkg-config --cflags pixman-1 libdrm hyprland libinput libudev wayland-server xkbcommon cairo librsvg-2.0`
 LIBS =
 
 SRC = main.cpp
@@ -15,13 +15,14 @@ TARGET = hyprSwitch.so
 
 all: $(TARGET)
 
-$(TARGET): $(SRC) matching.hpp
+$(TARGET): $(SRC) matching.hpp icons.hpp
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(EXTRA_FLAGS) $(INCLUDES) $(SRC) -o $@ $(LIBS)
 
 test:
 	g++ -std=c++20 -Wall -Wextra test_matching.cpp -o test_matching && ./test_matching && rm -f test_matching
+	g++ -std=c++20 -Wall -Wextra test_icons.cpp -o test_icons && ./test_icons && rm -f test_icons
 
 clean:
-	rm -f ./$(TARGET) test_matching
+	rm -f ./$(TARGET) test_matching test_icons
 
 .PHONY: all test clean
