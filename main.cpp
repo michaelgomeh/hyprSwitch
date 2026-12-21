@@ -30,12 +30,16 @@ namespace {
     // ---- look & feel: edit and rebuild ---------------------------------------------------------
     constexpr const char* FONT          = "Sans";
     constexpr float       CARD_W        = 280.F;
-    constexpr float       CARD_H        = 96.F;
+    constexpr float       CARD_H        = 92.F;
     constexpr float       GAP           = 16.F;
-    constexpr int         ROUNDING      = 14;
-    const CHyprColor      COL_DIM       = CHyprColor(0.F, 0.F, 0.F, 0.60F);
-    const CHyprColor      COL_CARD      = CHyprColor(0.11F, 0.11F, 0.14F, 0.96F);
-    const CHyprColor      COL_CARD_TOP  = CHyprColor(0.20F, 0.22F, 0.30F, 0.98F); // the card Enter would pick
+    constexpr float       PANEL_PAD     = 12.F;
+    constexpr float       SEARCH_H      = 52.F;
+    constexpr int         PANEL_ROUNDING = 16;
+    constexpr int         CARD_ROUNDING = 10;
+    const CHyprColor      COL_PANEL     = CHyprColor(0.09F, 0.09F, 0.11F, 0.97F);
+    const CHyprColor      COL_BORDER    = CHyprColor(1.F, 1.F, 1.F, 0.10F);
+    const CHyprColor      COL_CARD      = CHyprColor(0.14F, 0.14F, 0.17F, 1.F);
+    const CHyprColor      COL_CARD_TOP  = CHyprColor(0.22F, 0.24F, 0.33F, 1.F); // the card Enter would pick
     const CHyprColor      COL_TEXT      = CHyprColor(0.93F, 0.93F, 0.95F, 1.F);
     const CHyprColor      COL_ACCENT    = CHyprColor(1.F, 0.78F, 0.25F, 1.F);
     const CHyprColor      COL_SUBTLE    = CHyprColor(0.62F, 0.63F, 0.70F, 1.F);
@@ -191,50 +195,61 @@ namespace {
             if (n == 0)
                 return {};
 
-            // grid geometry (logical px), shrunk uniformly if it would not fit
-            size_t cols = std::max<size_t>(1, std::min<size_t>(n, (size_t)((monW * 0.9F + GAP) / (CARD_W + GAP))));
-            size_t rows = (n + cols - 1) / cols;
-            float  k    = 1.F;
-            const float gridW = cols * CARD_W + (cols - 1) * GAP;
-            const float gridH = rows * CARD_H + (rows - 1) * GAP + 56.F; // + prompt line
-            k                 = std::clamp(std::min(monW * 0.92F / gridW, monH * 0.9F / gridH), 0.45F, 1.F);
+            // Popup geometry (logical px). Width is fixed by how many windows exist, so the panel does not
+            // jump sideways while you narrow the list; height follows the visible rows.
+            const size_t total   = g_state->entries.size();
+            const size_t maxCols = std::max<size_t>(1, (size_t)((monW * 0.7F - 2 * PANEL_PAD + GAP) / (CARD_W + GAP)));
+            const size_t cols    = std::min<size_t>(total, std::min<size_t>(maxCols, 3));
+            const size_t rows    = (n + cols - 1) / cols;
 
-            const float cw = CARD_W * k, ch = CARD_H * k, gap = GAP * k;
-            const float W = cols * cw + (cols - 1) * gap;
-            const float H = rows * ch + (rows - 1) * gap + 56.F * k;
-            const float x0 = (monW - W) / 2.F, y0 = (monH - H) / 2.F;
+            const float  baseW = cols * CARD_W + (cols - 1) * GAP + 2 * PANEL_PAD;
+            const float  baseH = SEARCH_H + rows * CARD_H + (rows - 1) * GAP + 2 * PANEL_PAD;
+            const float  k     = std::clamp(std::min(monW * 0.94F / baseW, monH * 0.86F / baseH), 0.45F, 1.F);
 
-            auto        px = [&](float x, float y, float w, float h) { return CBox{x * S, y * S, w * S, h * S}.round(); };
+            const float  cw = CARD_W * k, ch = CARD_H * k, gap = GAP * k, pad = PANEL_PAD * k, sh = SEARCH_H * k;
+            const float  PW = baseW * k, PH = baseH * k;
+            const float  px0 = (monW - PW) / 2.F;
+            const float  py0 = std::max(monH * 0.18F, 8.F) < monH - PH ? monH * 0.18F : (monH - PH) / 2.F; // upper third, like a launcher
 
-            // dim the whole monitor
-            g_pHyprOpenGL->renderRect(ctx, CBox{0, 0, mon->m_size.x, mon->m_size.y}, COL_DIM, {});
+            auto         box = [&](float x, float y, float w, float h) { return CBox{x * S, y * S, w * S, h * S}.round(); };
+            auto         put = [&](SP<Render::ITexture> tex, float x, float y, float a = 1.F) {
+                if (tex)
+                    g_pHyprOpenGL->renderTexture(ctx, tex, CBox{x * S, y * S, (double)tex->m_size.x, (double)tex->m_size.y}.round(), {.a = a});
+            };
 
-            // prompt: "> typed" or a hint
+            // panel with a hairline border (a slightly larger rect behind it)
+            const int panelRound = (int)std::round(PANEL_ROUNDING * k * S);
+            g_pHyprOpenGL->renderRect(ctx, box(px0 - 1, py0 - 1, PW + 2, PH + 2), COL_BORDER, {.round = panelRound + 1});
+            g_pHyprOpenGL->renderRect(ctx, box(px0, py0, PW, PH), COL_PANEL, {.round = panelRound});
+
+            // search row
             {
                 const bool hint = g_state->typed.empty();
-                const auto pt   = (int)std::round(20 * k * S);
-                const auto tex  = hint ? text("type to filter  ·  enter picks the first  ·  esc cancels", COL_SUBTLE, pt) : text("› " + g_state->typed, COL_ACCENT, pt);
-                if (tex)
-                    g_pHyprOpenGL->renderTexture(ctx, tex, CBox{(monW - tex->m_size.x / S) / 2.F * S, y0 * S, tex->m_size.x, tex->m_size.y}.round(), {.a = 1.F});
+                const auto pt   = (int)std::round(18 * k * S);
+                const auto tex  = hint ? text("Switch to window…", COL_SUBTLE, pt) : text(g_state->typed, COL_TEXT, pt);
+                const float ty  = py0 + (sh - (tex ? tex->m_size.y / S : 0.F)) / 2.F;
+                put(tex, (px0 + pad + 4.F * k) * 1.F, ty);
+                // divider under the search row
+                g_pHyprOpenGL->renderRect(ctx, box(px0, py0 + sh, PW, 1.F), COL_BORDER, {});
             }
 
             for (size_t slot = 0; slot < n; ++slot) {
-                const auto& e = g_state->entries[vis[slot]];
-                const auto& m = g_state->matches[vis[slot]];
+                const auto&  e = g_state->entries[vis[slot]];
+                const auto&  m = g_state->matches[vis[slot]];
                 const size_t c = slot % cols, r = slot / cols;
                 // centre a short last row
-                const size_t inRow = std::min(cols, n - r * cols);
+                const size_t inRow     = std::min(cols, n - r * cols);
                 const float  rowOffset = (cols - inRow) * (cw + gap) / 2.F;
-                const float  cx = x0 + rowOffset + c * (cw + gap), cy = y0 + 56.F * k + r * (ch + gap);
+                const float  cx = px0 + pad + rowOffset + c * (cw + gap), cy = py0 + sh + pad + r * (ch + gap);
 
-                g_pHyprOpenGL->renderRect(ctx, px(cx, cy, cw, ch), slot == 0 ? COL_CARD_TOP : COL_CARD, {.round = (int)std::round(ROUNDING * k * S)});
+                g_pHyprOpenGL->renderRect(ctx, box(cx, cy, cw, ch), slot == 0 ? COL_CARD_TOP : COL_CARD, {.round = (int)std::round(CARD_ROUNDING * k * S)});
 
-                const float pad = 14.F * k;
-                const int   maxW = (int)std::round((cw - 2 * pad) * S);
+                const float ip   = 14.F * k;
+                const int   maxW = (int)std::round((cw - 2 * ip) * S);
 
                 // app name, with the typed part highlighted
-                const auto  namePt = (int)std::round(24 * k * S);
-                float       nx     = (cx + pad) * S;
+                const auto  namePt = (int)std::round(22 * k * S);
+                float       nx     = (cx + ip) * S;
                 const float ny     = (cy + 10.F * k) * S;
                 std::string pre = e.cand.name, hit, post;
                 if (!g_state->typed.empty() && m.hitLength > 0 && m.hitStart + m.hitLength <= e.cand.name.size()) {
@@ -244,15 +259,13 @@ namespace {
                 }
                 for (auto& [part, col] : {std::pair{pre, COL_TEXT}, std::pair{hit, COL_ACCENT}, std::pair{post, COL_TEXT}}) {
                     if (const auto tex = text(part, col, namePt, maxW)) {
-                        g_pHyprOpenGL->renderTexture(ctx, tex, CBox{nx, ny, tex->m_size.x, tex->m_size.y}.round(), {.a = 1.F});
+                        g_pHyprOpenGL->renderTexture(ctx, tex, CBox{nx, ny, (double)tex->m_size.x, (double)tex->m_size.y}.round(), {.a = 1.F});
                         nx += tex->m_size.x;
                     }
                 }
 
-                if (const auto tex = text(e.title, COL_SUBTLE, (int)std::round(13 * k * S), maxW))
-                    g_pHyprOpenGL->renderTexture(ctx, tex, CBox{(cx + pad) * S, (cy + 46.F * k) * S, tex->m_size.x, tex->m_size.y}.round(), {.a = 1.F});
-                if (const auto tex = text(e.place, COL_SUBTLE, (int)std::round(11 * k * S), maxW))
-                    g_pHyprOpenGL->renderTexture(ctx, tex, CBox{(cx + pad) * S, (cy + ch - 24.F * k) * S, tex->m_size.x, tex->m_size.y}.round(), {.a = 0.8F});
+                put(text(e.title, COL_SUBTLE, (int)std::round(13 * k * S), maxW), cx + ip, cy + 44.F * k);
+                put(text(e.place, COL_SUBTLE, (int)std::round(11 * k * S), maxW), cx + ip, cy + ch - 24.F * k, 0.8F);
             }
             return {};
         }

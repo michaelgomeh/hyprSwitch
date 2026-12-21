@@ -1,6 +1,6 @@
 # hyprSwitch
 
-A keyboard window switcher for Hyprland. Press a hotkey, get a grid of every open window
+A keyboard window switcher for Hyprland. Press a hotkey, get a centered popup (launcher style, drawn by the compositor, not a window) with a grid of every open window
 (including ones on other workspaces and special workspaces), type the start of an app name
 to narrow it down. When one window is left it is focused and the grid closes.
 
