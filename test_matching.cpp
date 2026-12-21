@@ -13,6 +13,9 @@ int main() {
     assert(displayName("", "My Title") == "my title");
     assert(displayName("chrome-web.whatsapp.com__-Default", "") == "whatsapp");
     assert(displayName("google-chrome", "") == "google-chrome");
+    assert(displayName("chrome-hnpfjngllnobngcgfapefoaidbinmjnm-Default", "WhatsApp Web") == "whatsapp web");
+    { auto w = filter({makeCandidate("chrome-hnpfjngllnobngcgfapefoaidbinmjnm-Default", "WhatsApp Web"), makeCandidate("google-chrome", "x")}, "wh");
+      assert(w[0].matched && !w[1].matched); }
     assert(displayName("com.github.wez.wezterm", "") == "wezterm");
     assert(countMatched(filter(s, "")) == s.size());
     // "c": google-chrome, code, chromium; NOT the whatsapp PWA, firefox or kitty

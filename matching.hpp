@@ -43,13 +43,29 @@ namespace HyprSwitch {
         return std::all_of(toks.begin(), toks.end(), [](const std::string& t) { return isNoiseToken(t); });
     }
 
+    // Chrome/Chromium installed web apps without a URL in the class look like
+    // "chrome-hnpfjngllnobngcgfapefoaidbinmjnm-Default": useless as a name, so the title is used instead.
+    inline bool isOpaqueChromeAppID(const std::string& appID) {
+        const std::string l = lower(appID);
+        if (l.rfind("chrome-", 0) != 0 && l.rfind("chromium-", 0) != 0 && l.rfind("brave-", 0) != 0 && l.rfind("msedge-", 0) != 0)
+            return false;
+        size_t run = 0; // 32 consecutive a-p characters is a Chrome extension/app id
+        for (unsigned char c : l) {
+            run = (c >= 'a' && c <= 'p') ? run + 1 : 0;
+            if (run >= 32)
+                return true;
+        }
+        return false;
+    }
+
     // Human name for a window class:
     //   "org.mozilla.firefox"               -> "firefox"
     //   "chrome-web.whatsapp.com__-Default" -> "whatsapp"   (Chrome PWA)
     //   "google-chrome"                     -> "google-chrome"
     // Falls back to `fallback` (the title) when the class is empty.
     inline std::string displayName(const std::string& appID, const std::string& fallback) {
-        const std::string raw = appID.empty() ? fallback : appID;
+        const bool        useTitle = appID.empty() || isOpaqueChromeAppID(appID);
+        const std::string raw      = useTitle ? fallback : appID;
         std::string       best;
         size_t            start = 0;
         while (start <= raw.size()) {
@@ -61,7 +77,7 @@ namespace HyprSwitch {
                 break;
             start = dot + 1;
         }
-        if (appID.empty())
+        if (useTitle)
             best = raw; // titles keep their dots/spaces; only classes get unpacked
         best = lower(best);
         return best.empty() ? "window" : best;
