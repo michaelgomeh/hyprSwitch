@@ -36,7 +36,7 @@ With a hyprlang config the dispatcher is `hyprswitch`: `bind = SUPER, Z, hyprswi
 
 ## Look
 
-Colours, font and card size are constants at the top of `main.cpp`; edit and rebuild.
+Colours (the Shizuku palette from the dotfiles), font, rounding and spacing are constants at the top of `main.cpp`; edit and rebuild.
 
 ## Develop
 

@@ -27,22 +27,31 @@ inline HANDLE PHANDLE = nullptr;
 
 namespace {
 
-    // ---- look & feel: edit and rebuild ---------------------------------------------------------
-    constexpr const char* FONT          = "Sans";
-    constexpr float       CARD_W        = 280.F;
-    constexpr float       CARD_H        = 92.F;
-    constexpr float       GAP           = 16.F;
-    constexpr float       PANEL_PAD     = 12.F;
-    constexpr float       SEARCH_H      = 52.F;
-    constexpr int         PANEL_ROUNDING = 16;
-    constexpr int         CARD_ROUNDING = 10;
-    const CHyprColor      COL_PANEL     = CHyprColor(0.09F, 0.09F, 0.11F, 0.97F);
-    const CHyprColor      COL_BORDER    = CHyprColor(1.F, 1.F, 1.F, 0.10F);
-    const CHyprColor      COL_CARD      = CHyprColor(0.14F, 0.14F, 0.17F, 1.F);
-    const CHyprColor      COL_CARD_TOP  = CHyprColor(0.22F, 0.24F, 0.33F, 1.F); // the card Enter would pick
-    const CHyprColor      COL_TEXT      = CHyprColor(0.93F, 0.93F, 0.95F, 1.F);
-    const CHyprColor      COL_ACCENT    = CHyprColor(1.F, 0.78F, 0.25F, 1.F);
-    const CHyprColor      COL_SUBTLE    = CHyprColor(0.62F, 0.63F, 0.70F, 1.F);
+    // ---- look & feel: Shizuku palette (matches dotfiles/vicinae/shizuku.toml), edit and rebuild --------
+    constexpr const char* FONT           = "JetBrains Mono";
+    constexpr float       CARD_W         = 250.F; // logical px
+    constexpr float       CARD_H         = 76.F;
+    constexpr float       GAP            = 4.F;
+    constexpr float       PANEL_PAD      = 8.F;
+    constexpr float       SEARCH_H       = 48.F;
+    constexpr int         PANEL_ROUNDING = 10;
+    constexpr int         CARD_ROUNDING  = 6;
+    constexpr int         MAX_COLS       = 3;
+    constexpr float       NAME_PT        = 15.F;
+    constexpr float       TITLE_PT       = 10.5F;
+    constexpr float       PLACE_PT       = 9.F;
+    constexpr float       SEARCH_PT      = 14.F;
+
+    inline CHyprColor     rgb(int hex, float a = 1.F) {
+        return CHyprColor(((hex >> 16) & 0xff) / 255.F, ((hex >> 8) & 0xff) / 255.F, (hex & 0xff) / 255.F, a);
+    }
+    const CHyprColor     COL_PANEL       = rgb(0x181616, 0.94F); // background
+    const CHyprColor     COL_BORDER      = rgb(0x625e5a, 0.55F); // border
+    const CHyprColor     COL_SELECT      = rgb(0x282727);        // list.item.selection / secondary_background
+    const CHyprColor     COL_TEXT        = rgb(0xc5c9c5);        // foreground
+    const CHyprColor     COL_ACCENT      = rgb(0xe46876);        // accent
+    const CHyprColor     COL_SUBTLE      = rgb(0xa6a69c);        // text.muted
+    const CHyprColor     COL_PLACEHOLDER = rgb(0x625e5a);        // text.placeholder
     // ---------------------------------------------------------------------------------------------
 
     struct SEntry {
@@ -187,8 +196,9 @@ namespace {
                 return {};
 
             const float  S    = mon->m_scale;
-            const float  monW = mon->m_size.x / S;
-            const float  monH = mon->m_size.y / S;
+            // m_size is already in logical pixels; only the final boxes are multiplied by the scale
+            const float  monW = mon->m_size.x;
+            const float  monH = mon->m_size.y;
 
             const auto   vis = visible();
             const size_t n   = vis.size();
@@ -199,17 +209,20 @@ namespace {
             // jump sideways while you narrow the list; height follows the visible rows.
             const size_t total   = g_state->entries.size();
             const size_t maxCols = std::max<size_t>(1, (size_t)((monW * 0.7F - 2 * PANEL_PAD + GAP) / (CARD_W + GAP)));
-            const size_t cols    = std::min<size_t>(total, std::min<size_t>(maxCols, 3));
+            const size_t cols    = std::min<size_t>(total, std::min<size_t>(maxCols, MAX_COLS));
             const size_t rows    = (n + cols - 1) / cols;
 
             const float  baseW = cols * CARD_W + (cols - 1) * GAP + 2 * PANEL_PAD;
             const float  baseH = SEARCH_H + rows * CARD_H + (rows - 1) * GAP + 2 * PANEL_PAD;
+            // the top edge stays where the full list would be centred, so the panel does not jump while filtering
+            const size_t fullRows = (total + cols - 1) / cols;
+            const float  fullH    = SEARCH_H + fullRows * CARD_H + (fullRows - 1) * GAP + 2 * PANEL_PAD;
             const float  k     = std::clamp(std::min(monW * 0.94F / baseW, monH * 0.86F / baseH), 0.45F, 1.F);
 
             const float  cw = CARD_W * k, ch = CARD_H * k, gap = GAP * k, pad = PANEL_PAD * k, sh = SEARCH_H * k;
             const float  PW = baseW * k, PH = baseH * k;
             const float  px0 = (monW - PW) / 2.F;
-            const float  py0 = std::max(monH * 0.18F, 8.F) < monH - PH ? monH * 0.18F : (monH - PH) / 2.F; // upper third, like a launcher
+            const float  py0 = std::max(0.F, (monH - fullH * k) / 2.F);
 
             auto         box = [&](float x, float y, float w, float h) { return CBox{x * S, y * S, w * S, h * S}.round(); };
             auto         put = [&](SP<Render::ITexture> tex, float x, float y, float a = 1.F) {
@@ -225,8 +238,8 @@ namespace {
             // search row
             {
                 const bool hint = g_state->typed.empty();
-                const auto pt   = (int)std::round(18 * k * S);
-                const auto tex  = hint ? text("Switch to window…", COL_SUBTLE, pt) : text(g_state->typed, COL_TEXT, pt);
+                const auto pt   = (int)std::round(SEARCH_PT * k * S);
+                const auto tex  = hint ? text("Switch to window…", COL_PLACEHOLDER, pt) : text(g_state->typed, COL_TEXT, pt);
                 const float ty  = py0 + (sh - (tex ? tex->m_size.y / S : 0.F)) / 2.F;
                 put(tex, (px0 + pad + 4.F * k) * 1.F, ty);
                 // divider under the search row
@@ -242,15 +255,16 @@ namespace {
                 const float  rowOffset = (cols - inRow) * (cw + gap) / 2.F;
                 const float  cx = px0 + pad + rowOffset + c * (cw + gap), cy = py0 + sh + pad + r * (ch + gap);
 
-                g_pHyprOpenGL->renderRect(ctx, box(cx, cy, cw, ch), slot == 0 ? COL_CARD_TOP : COL_CARD, {.round = (int)std::round(CARD_ROUNDING * k * S)});
+                if (slot == 0) // the card Enter would pick, like vicinae's selected row
+                    g_pHyprOpenGL->renderRect(ctx, box(cx, cy, cw, ch), COL_SELECT, {.round = (int)std::round(CARD_ROUNDING * k * S)});
 
-                const float ip   = 14.F * k;
+                const float ip   = 12.F * k;
                 const int   maxW = (int)std::round((cw - 2 * ip) * S);
 
                 // app name, with the typed part highlighted
-                const auto  namePt = (int)std::round(22 * k * S);
+                const auto  namePt = (int)std::round(NAME_PT * k * S);
                 float       nx     = (cx + ip) * S;
-                const float ny     = (cy + 10.F * k) * S;
+                const float ny     = (cy + 9.F * k) * S;
                 std::string pre = e.cand.name, hit, post;
                 if (!g_state->typed.empty() && m.hitLength > 0 && m.hitStart + m.hitLength <= e.cand.name.size()) {
                     pre  = e.cand.name.substr(0, m.hitStart);
@@ -264,8 +278,8 @@ namespace {
                     }
                 }
 
-                put(text(e.title, COL_SUBTLE, (int)std::round(13 * k * S), maxW), cx + ip, cy + 44.F * k);
-                put(text(e.place, COL_SUBTLE, (int)std::round(11 * k * S), maxW), cx + ip, cy + ch - 24.F * k, 0.8F);
+                put(text(e.title, COL_SUBTLE, (int)std::round(TITLE_PT * k * S), maxW), cx + ip, cy + 33.F * k);
+                put(text(e.place, COL_PLACEHOLDER, (int)std::round(PLACE_PT * k * S), maxW), cx + ip, cy + ch - 21.F * k);
             }
             return {};
         }
@@ -284,7 +298,7 @@ namespace {
         }
         std::optional<CBox> boundingBox(Render::CRenderContext& ctx) override {
             const auto mon = ctx.m_data.pMonitor.lock();
-            return mon ? std::optional<CBox>{CBox{0, 0, mon->m_size.x / mon->m_scale, mon->m_size.y / mon->m_scale}} : std::nullopt;
+            return mon ? std::optional<CBox>{CBox{0, 0, mon->m_size.x, mon->m_size.y}} : std::nullopt; // logical, monitor-local
         }
     };
 
