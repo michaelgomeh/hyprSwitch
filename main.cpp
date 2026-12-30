@@ -5,6 +5,12 @@
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/event/EventBus.hpp>
+#include <hyprland/src/layout/algorithm/Algorithm.hpp>
+#include <hyprland/src/layout/algorithm/tiled/scrolling/ScrollTapeController.hpp>
+#include <hyprland/src/layout/algorithm/tiled/scrolling/ScrollingAlgorithm.hpp>
+#include <hyprland/src/layout/space/Space.hpp>
+#include <hyprland/src/layout/target/Target.hpp>
+#include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
@@ -25,6 +31,7 @@
 #include <cairo/cairo.h>
 #include <librsvg/rsvg.h>
 
+#include "drop.hpp"
 #include "icons.hpp"
 #include "matching.hpp"
 
@@ -56,6 +63,8 @@ namespace {
     constexpr float       ICON_GAP       = 12.F;
     constexpr size_t      MAX_NAME_CHARS = 16;
     constexpr float       GAP            = 4.F;
+    constexpr float       STACK_GAP      = 2.F;  // between the cards of a top-bottom column
+    constexpr float       SEP_W          = 4.F;  // the accent bar that shows where a dragged window goes
     constexpr float       PANEL_PAD      = 8.F;
     constexpr float       SEARCH_H       = 48.F;
     constexpr float       LOGO_H         = 48.F;
@@ -102,17 +111,20 @@ namespace {
         std::string            wsKey; // workspace addressable name: "3", "name:foo", "special:bar"
         std::string            iconPath;
         HyprSwitch::SCandidate cand;
+        long                   column = -1; // place in the scrolling layout; -1 if it has none (floating, other layouts)
+        size_t                 stack  = 0;  // position in that column, top first
     };
 
     // one workspace row: its windows (indexes into entries) that match what was typed
     struct SRow {
         std::string         key, label;
         bool                active = false;
-        std::vector<size_t> vis;
+        std::vector<std::vector<size_t>> columns;    // matching entries, left to right, each top to bottom
+        std::vector<size_t>              fullStacks; // column heights with nothing typed
     };
 
     struct SCardGeo {
-        size_t slot = 0, entry = 0, row = 0, gridRow = 0, col = 0;
+        size_t slot = 0, entry = 0, row = 0;
         SRect  r, close;
     };
     struct SRowGeo {
@@ -149,7 +161,7 @@ namespace {
         std::vector<HyprSwitch::SMatch>   matches;
         std::vector<SRow>                 rows;
         std::vector<size_t>               flat;      // visible entries in display order
-        std::vector<size_t>               allCounts; // windows per row with nothing typed (keeps the panel height steady while filtering)
+        std::vector<std::vector<size_t>>  allStacks; // column heights per row with nothing typed (keeps the panel steady while filtering)
         std::vector<std::string>          pending;   // workspaces made with "New workspace" that hold no window yet
         std::set<std::string>             closing;   // windows asked to close, hidden until the popup closes
         std::string                       activeKey;
@@ -196,6 +208,23 @@ namespace {
         return ws ? ws->addressableName() : std::string("?");
     }
 
+    Layout::Tiled::CScrollingAlgorithm* scrollingFor(const PHLWORKSPACE& ws) {
+        if (!ws || !ws->space() || !ws->space()->algorithm())
+            return nullptr;
+        return dynamic_cast<Layout::Tiled::CScrollingAlgorithm*>(ws->space()->algorithm()->tiledAlgo().get());
+    }
+
+    // where a window sits in the scrolling layout, or nothing
+    SP<Layout::Tiled::SScrollingTargetData> placeOf(const PHLWINDOW& w) {
+        if (!w || w->isFloating())
+            return nullptr;
+        const auto algo = scrollingFor(w->m_workspace);
+        const auto data = algo ? algo->dataFor(w->layoutTarget()) : nullptr;
+        if (!data || !data->column || !data->column->scrollingData)
+            return nullptr;
+        return data;
+    }
+
     void rebuildEntries() {
         g_state->entries.clear();
         const auto& windows = Desktop::windowState()->windows();
@@ -217,6 +246,11 @@ namespace {
             e.iconPath = g_state->icons->iconFor(w->metadata().appID());
             if (e.iconPath.empty())
                 e.iconPath = g_state->icons->iconFor(w->metadata().initialAppID());
+            if (const auto data = placeOf(w)) {
+                const auto col = data->column.lock();
+                e.column       = col->scrollingData->idx(col);
+                e.stack        = col->idx(w->layoutTarget());
+            }
             g_state->entries.emplace_back(std::move(e));
         }
     }
@@ -232,23 +266,49 @@ namespace {
         for (auto& p : st.pending)
             counts[p];
 
-        st.allCounts.clear();
+        st.allStacks.clear();
         st.rows.clear();
         st.flat.clear();
         const bool filtering = !st.typed.empty();
         for (auto& [key, cnt] : counts) {
-            st.allCounts.push_back(cnt);
             SRow r;
             r.key    = key;
             r.label  = labelFor(key);
             r.active = key == st.activeKey;
+
+            // layout order: left to right, then top to bottom. Windows without a place go last, most recent first.
+            std::vector<size_t> members;
             for (size_t i = 0; i < st.entries.size(); ++i)
-                if (st.entries[i].wsKey == key && i < st.matches.size() && st.matches[i].matched)
-                    r.vis.push_back(i);
-            if (filtering && r.vis.empty())
+                if (st.entries[i].wsKey == key)
+                    members.push_back(i);
+            std::stable_sort(members.begin(), members.end(), [&](size_t a, size_t b) {
+                const auto &x = st.entries[a], &y = st.entries[b];
+                if ((x.column < 0) != (y.column < 0))
+                    return y.column < 0;
+                return x.column != y.column ? x.column < y.column : x.column >= 0 && x.stack < y.stack;
+            });
+
+            long last = -1, lastShown = -1;
+            for (auto i : members) {
+                const long col = st.entries[i].column;
+                if (col >= 0 && col == last)
+                    r.fullStacks.back()++;
+                else
+                    r.fullStacks.push_back(1);
+                last = col;
+                if (i >= st.matches.size() || !st.matches[i].matched)
+                    continue;
+                if (col >= 0 && col == lastShown)
+                    r.columns.back().push_back(i);
+                else
+                    r.columns.push_back({i});
+                lastShown = col;
+            }
+            st.allStacks.push_back(r.fullStacks);
+            if (filtering && r.columns.empty())
                 continue; // while typing only workspaces with a hit stay
-            for (auto i : r.vis)
-                st.flat.push_back(i);
+            for (auto& c : r.columns)
+                st.flat.insert(st.flat.end(), c.begin(), c.end());
             st.rows.push_back(std::move(r));
         }
     }
@@ -340,22 +400,29 @@ namespace {
         const size_t maxCols = std::max<size_t>(1, (size_t)((monW * 0.7F - 2 * PANEL_PAD + GAP) / (CARD_W + GAP)));
         // width is fixed by how many windows exist, so the panel does not jump sideways while you narrow the list
         const size_t cols     = std::max<size_t>(1, std::min({total, maxCols, (size_t)MAX_COLS}));
-        const auto   gridRows = [&](size_t n) { return (n + cols - 1) / cols; };
-        const auto   rowH     = [&](size_t n) {
-            const size_t g = gridRows(n);
-            return ROW_HEAD_H + (g ? g * CARD_H + (g - 1) * GAP : EMPTY_H) + ROW_GAP;
+        const auto   lineH    = [](size_t stack) { return stack * CARD_H + (stack - 1) * STACK_GAP; };
+        // height of one workspace row, given the height of each of its columns (they wrap after `cols`)
+        const auto rowH = [&](const std::vector<size_t>& stacks) {
+            float h = 0;
+            for (size_t j = 0; j < stacks.size(); j += cols)
+                h += (j ? GAP : 0) + lineH(*std::max_element(stacks.begin() + j, stacks.begin() + std::min(j + cols, stacks.size())));
+            return ROW_HEAD_H + (stacks.empty() ? EMPTY_H : h) + ROW_GAP;
         };
         float rowsH = 0, fullRowsH = 0;
-        for (auto& r : st.rows)
-            rowsH += rowH(r.vis.size());
-        for (auto c : st.allCounts)
+        for (auto& r : st.rows) {
+            std::vector<size_t> stacks;
+            for (auto& c : r.columns)
+                stacks.push_back(c.size());
+            rowsH += rowH(stacks);
+        }
+        for (auto& c : st.allStacks)
             fullRowsH += rowH(c);
         const float fixedH = LOGO_H + SEARCH_H + PANEL_PAD + NEWBTN_H + PANEL_PAD;
         const float baseW  = cols * CARD_W + (cols - 1) * GAP + 2 * PANEL_PAD;
         const float baseH  = fixedH + rowsH, fullH = fixedH + fullRowsH;
         const float k      = std::clamp(std::min(monW * 0.94F / baseW, monH * 0.86F / baseH), 0.45F, 1.F);
 
-        const float cw = CARD_W * k, ch = CARD_H * k, gap = GAP * k, pad = PANEL_PAD * k;
+        const float cw = CARD_W * k, ch = CARD_H * k, gap = GAP * k, sgap = STACK_GAP * k, pad = PANEL_PAD * k;
         const float PW = baseW * k, PH = baseH * k;
         const float px0 = (monW - PW) / 2.F;
         const float py0 = std::max(0.F, (monH - fullH * k) / 2.F); // top edge stays where the full list would be centred
@@ -365,9 +432,8 @@ namespace {
         L.logo   = {px0, py0, PW, LOGO_H * k};
         L.search = {px0, py0 + LOGO_H * k, PW, SEARCH_H * k};
 
-        float  y        = py0 + (LOGO_H + SEARCH_H) * k + pad;
-        size_t slot     = 0;
-        size_t gridBase = 0;
+        float  y    = py0 + (LOGO_H + SEARCH_H) * k + pad;
+        size_t slot = 0;
         for (size_t ri = 0; ri < st.rows.size(); ++ri) {
             const auto& row = st.rows[ri];
             SRowGeo     rg;
@@ -375,24 +441,27 @@ namespace {
             rg.head        = {px0 + pad, y, PW - 2 * pad, ROW_HEAD_H * k};
             y += ROW_HEAD_H * k;
             rg.cardBegin = L.cards.size();
-            const size_t n = row.vis.size(), g = gridRows(n);
-            for (size_t j = 0; j < n; ++j) {
-                SCardGeo c;
-                c.slot    = slot++;
-                c.entry   = row.vis[j];
-                c.row     = ri;
-                c.col     = j % cols;
-                c.gridRow = gridBase + j / cols;
-                const float cx = px0 + pad + c.col * (cw + gap), cy = y + (j / cols) * (ch + gap);
-                c.r       = {cx, cy, cw, ch};
-                const float cs = CLOSE_SZ * k;
-                c.close   = {cx + cw - cs - 6.F * k, cy + 6.F * k, cs, cs};
-                L.cards.push_back(c);
+            float lineY = y, lineBottom = y;
+            for (size_t j = 0; j < row.columns.size(); ++j) {
+                if (j && j % cols == 0)
+                    lineY = lineBottom + gap;
+                const float cx = px0 + pad + (j % cols) * (cw + gap);
+                for (size_t n = 0; n < row.columns[j].size(); ++n) {
+                    SCardGeo c;
+                    c.slot  = slot++;
+                    c.entry = row.columns[j][n];
+                    c.row   = ri;
+                    const float cy = lineY + n * (ch + sgap);
+                    c.r            = {cx, cy, cw, ch};
+                    const float cs = CLOSE_SZ * k;
+                    c.close        = {cx + cw - cs - 6.F * k, cy + 6.F * k, cs, cs};
+                    L.cards.push_back(c);
+                    lineBottom = std::max(lineBottom, cy + ch);
+                }
             }
             rg.cardEnd = L.cards.size();
-            gridBase += g;
-            y += g ? g * ch + (g - 1) * gap : EMPTY_H * k;
-            rg.body = {px0 + pad, y0, PW - 2 * pad, y - y0};
+            y          = row.columns.empty() ? y + EMPTY_H * k : lineBottom;
+            rg.body    = {px0 + pad, y0, PW - 2 * pad, y - y0};
             y += ROW_GAP * k;
             L.rows.push_back(rg);
         }
@@ -418,14 +487,21 @@ namespace {
         return {L.panel.has(x, y) ? EHit::Panel : EHit::None, 0};
     }
 
-    // reads the pointer, recomputes the layout and what is under the pointer
+    // recomputes the layout and what is under the pointer
+    void pointerAt(float x, float y);
+
+    // reads the pointer
     void updateMouse() {
         const auto mon = g_state->monitor.lock();
         if (!mon)
             return;
         const auto p = g_pInputManager->getMouseCoordsInternal();
-        g_state->mx  = p.x - mon->m_position.x;
-        g_state->my  = p.y - mon->m_position.y;
+        pointerAt(p.x - mon->m_position.x, p.y - mon->m_position.y);
+    }
+
+    void pointerAt(float x, float y) {
+        g_state->mx = x;
+        g_state->my = y;
         computeLayout();
         g_state->hover = hitTest(g_state->mx, g_state->my);
     }
@@ -471,6 +547,148 @@ namespace {
         std::erase(g_state->pending, key); // it exists now
         reload();
         updateMouse();
+        damage();
+    }
+
+    // what releasing the dragged card here would do
+    struct SDrop {
+        enum EKind {
+            Nothing,
+            Workspace, // send it to workspace row `row`
+            Stack,     // top-bottom with `anchor`
+            Column,    // a column of its own beside `anchor`
+        };
+        EKind  kind   = Nothing;
+        size_t row    = 0;
+        size_t anchor = 0;     // entry index
+        bool   after  = false; // Stack: below `anchor`; Column: right of it
+        SRect  mark;           // the accent bar to draw
+    };
+
+    SDrop dropAt() {
+        auto&      st = *g_state;
+        const auto r  = rowOf(st.hover);
+        if (!r || st.dragEntry >= st.entries.size())
+            return {};
+        const auto&  L   = st.lay;
+        const auto&  rg  = L.rows[*r];
+        const auto&  src = st.entries[st.dragEntry];
+        const float  k   = L.k, x = st.mx, y = st.my;
+        const SDrop  toWorkspace = src.wsKey == st.rows[*r].key ? SDrop{} : SDrop{.kind = SDrop::Workspace, .row = *r};
+
+        // the card nearest to the pointer on the grid line it is over (so gaps and the free space beside the cards count)
+        const SCardGeo* card = nullptr;
+        float           best = 0;
+        for (size_t i = rg.cardBegin; i < rg.cardEnd; ++i) {
+            const auto& c = L.cards[i];
+            if (y < c.r.y - GAP * k || y >= c.r.y + c.r.h + GAP * k)
+                continue;
+            const float dx = std::max({c.r.x - x, x - (c.r.x + c.r.w), 0.F});
+            const float dy = std::max({c.r.y - y, y - (c.r.y + c.r.h), 0.F});
+            const float d  = dx * 1000.F + dy;
+            if (!card || d < best) {
+                card = &c;
+                best = d;
+            }
+        }
+        if (!card)
+            return toWorkspace;
+
+        const auto& dst     = st.entries[card->entry];
+        const auto  srcData = placeOf(src.window.lock());
+        // a dragged window without a place (floating) can only change workspace; a new workspace gives it one only if tiled
+        if (!srcData || dst.column < 0)
+            return toWorkspace;
+
+        const auto zone = HyprSwitch::zoneAt(x, card->r.x, card->r.w);
+        SDrop      d{.row = *r, .anchor = card->entry};
+        if (zone == HyprSwitch::EZone::Onto) {
+            if (card->entry == st.dragEntry)
+                return {};
+            d.kind  = SDrop::Stack;
+            d.after = y > card->r.y + card->r.h / 2.F;
+            d.mark  = {card->r.x, d.after ? card->r.y + card->r.h - SEP_W * k : card->r.y, card->r.w, SEP_W * k};
+            return d;
+        }
+
+        d.kind  = SDrop::Column;
+        d.after = zone == HyprSwitch::EZone::After;
+        if (src.wsKey == dst.wsKey) {
+            const auto srcCol = srcData->column.lock();
+            if (!HyprSwitch::insertIndex(src.column, srcCol->targetDatas.size(), dst.column + (d.after ? 1 : 0)))
+                return {}; // already there
+        }
+        // the separator runs the height of the whole column, in the middle of the gap beside it
+        float top = card->r.y, bottom = card->r.y + card->r.h;
+        for (size_t i = rg.cardBegin; i < rg.cardEnd; ++i) {
+            const auto& c = L.cards[i];
+            if (std::abs(c.r.x - card->r.x) < 1.F && st.entries[c.entry].column == dst.column) {
+                top    = std::min(top, c.r.y);
+                bottom = std::max(bottom, c.r.y + c.r.h);
+            }
+        }
+        const float mid = d.after ? card->r.x + card->r.w + GAP * k / 2.F : card->r.x - GAP * k / 2.F;
+        d.mark          = {mid - SEP_W * k / 2.F, top, SEP_W * k, bottom - top};
+        return d;
+    }
+
+    // Puts `w` into the same column as `anchor` or into a column of its own beside it. Both are on one workspace.
+    void arrange(const PHLWINDOW& w, const PHLWINDOW& anchor, bool stack, bool after) {
+        auto data = placeOf(w);
+        auto ref  = placeOf(anchor);
+        if (!data || !ref || data == ref || w->m_workspace != anchor->m_workspace)
+            return;
+        // a fullscreen window cannot share its column or be shuffled under
+        for (const auto& win : {w, anchor})
+            if (Fullscreen::controller()->getFullscreenModes(win).internal != Fullscreen::FSMODE_NONE)
+                Fullscreen::controller()->setFullscreenMode(win, Fullscreen::FSMODE_NONE);
+        data = placeOf(w);
+        ref  = placeOf(anchor);
+        if (!data || !ref)
+            return;
+
+        const auto                       srcCol = data->column.lock();
+        const auto                       refCol = ref->column.lock();
+        const auto                       sd     = srcCol->scrollingData.lock();
+        const auto                       target = w->layoutTarget();
+        SP<Layout::Tiled::SColumnData>   col;
+        if (stack) {
+            srcCol->remove(target);
+            const long at = refCol->idx(anchor->layoutTarget());
+            refCol->add(data, after ? at : at - 1);
+            col = refCol;
+        } else {
+            const auto at = HyprSwitch::insertIndex(sd->idx(srcCol), srcCol->targetDatas.size(), sd->idx(refCol) + (after ? 1 : 0));
+            if (!at)
+                return;
+            const float width = srcCol->getColumnWidth();
+            srcCol->remove(target); // takes the column with it if it was alone
+            col = sd->add((int)*at - 1, width);
+            col->add(data);
+        }
+        sd->centerOrFitCol(col);
+        sd->recalculate();
+    }
+
+    void drop(size_t entry, const SDrop& d) {
+        if (entry >= g_state->entries.size())
+            return;
+        switch (d.kind) {
+            case SDrop::Workspace: moveEntry(entry, g_state->rows[d.row].key); return; // reloads and repaints
+            case SDrop::Stack:
+            case SDrop::Column: {
+                const auto w      = g_state->entries[entry].window.lock();
+                const auto anchor = g_state->entries[d.anchor].window.lock();
+                const auto key    = g_state->entries[d.anchor].wsKey;
+                const bool stack = d.kind == SDrop::Stack, after = d.after;
+                moveEntry(entry, key); // no-op on the same workspace
+                arrange(w, anchor, stack, after);
+                reload();
+                updateMouse();
+                break;
+            }
+            default: break;
+        }
         damage();
     }
 
@@ -637,11 +855,11 @@ namespace {
                 g_pHyprOpenGL->renderRect(ctx, boxf(L.search.x, L.search.y + L.search.h, L.search.w, 1.F), COL_BORDER, {}); // and below
             }
 
-            // while a window is dragged, the row it would land in
+            // while a window is dragged: the row, column or card it would land in
+            const SDrop           drop = st.dragging ? dropAt() : SDrop{};
             std::optional<size_t> dropRow;
-            if (st.dragging)
-                if (const auto r = rowOf(st.hover); r && st.rows[*r].key != st.entries[st.dragEntry].wsKey)
-                    dropRow = r;
+            if (drop.kind == SDrop::Workspace)
+                dropRow = drop.row;
 
             for (size_t ri = 0; ri < L.rows.size(); ++ri) {
                 const auto& row = st.rows[ri];
@@ -748,6 +966,9 @@ namespace {
                 }
             }
 
+            if (drop.kind == SDrop::Stack || drop.kind == SDrop::Column)
+                g_pHyprOpenGL->renderRect(ctx, box(drop.mark), COL_ACCENT, {.round = (int)std::round(SEP_W * k * S / 2.F)});
+
             // "+ New workspace"
             {
                 const bool hot = st.hover.kind == EHit::New;
@@ -813,17 +1034,18 @@ namespace {
             case XKB_KEY_KP_Down:
             case XKB_KEY_Up:
             case XKB_KEY_KP_Up: {
-                const bool   down = sym == XKB_KEY_Down || sym == XKB_KEY_KP_Down;
-                const auto&  c    = cards[cur]; // cards are in slot order
-                if (!down && c.gridRow == 0)
-                    return;
-                const size_t want = down ? c.gridRow + 1 : c.gridRow - 1;
+                const bool      down = sym == XKB_KEY_Down || sym == XKB_KEY_KP_Down;
+                const auto&     c    = cards[cur]; // cards are in slot order
                 const SCardGeo* best = nullptr;
+                // the closest card above/below: same column first, else the nearest line and then the nearest column
+                const auto rank = [&](const SCardGeo& o) {
+                    return std::tuple{std::abs(o.r.x - c.r.x) >= 1.F, std::abs(o.r.y - c.r.y), std::abs(o.r.x - c.r.x)};
+                };
                 for (auto& o : cards)
-                    if (o.gridRow == want && (!best || (o.col <= c.col && o.col > best->col) || (best->col > c.col && o.col < best->col)))
+                    if ((down ? o.r.y > c.r.y + 1.F : o.r.y < c.r.y - 1.F) && (!best || rank(o) < rank(*best)))
                         best = &o;
                 if (!best)
-                    return; // nothing in that direction (the rows there may be empty workspaces)
+                    return; // nothing in that direction
                 g_state->sel = best->slot;
                 break;
             }
@@ -902,6 +1124,41 @@ namespace {
         return 0;
     }
 
+    // hl.plugin.hyprswitch.drag(n, x, y): drag card n (1-based) to a point on the monitor; .drop() releases it there.
+    // .cards() returns "slot name x y w h" lines. For scripting and tests.
+    int dragLua(lua_State* L) {
+        const auto n = (size_t)lua_tointeger(L, 1);
+        if (!g_state->active || n < 1 || n > g_state->flat.size())
+            return 0;
+        computeLayout();
+        g_state->dragging  = true;
+        g_state->dragEntry = g_state->flat[n - 1];
+        pointerAt(lua_tonumber(L, 2), lua_tonumber(L, 3));
+        damage();
+        return 0;
+    }
+
+    int dropLua(lua_State*) {
+        if (!g_state->active || !g_state->dragging)
+            return 0;
+        const auto d      = dropAt();
+        g_state->dragging = false;
+        drop(g_state->dragEntry, d);
+        damage();
+        return 0;
+    }
+
+    int cardsLua(lua_State* L) {
+        std::string out;
+        if (g_state->active) {
+            computeLayout();
+            for (auto& c : g_state->lay.cards)
+                out += std::format("{} {} {:.0f} {:.0f} {:.0f} {:.0f}\n", c.slot + 1, g_state->entries[c.entry].cand.name, c.r.x, c.r.y, c.r.w, c.r.h);
+        }
+        lua_pushstring(L, out.c_str());
+        return 1;
+    }
+
     SDispatchResult toggleDispatch(std::string) {
         if (g_state->active)
             close();
@@ -950,6 +1207,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     HyprlandAPI::addLuaFunction(PHANDLE, "hyprswitch", "confirm", confirmLua);
     HyprlandAPI::addLuaFunction(PHANDLE, "hyprswitch", "newworkspace", newWorkspaceLua);
     HyprlandAPI::addLuaFunction(PHANDLE, "hyprswitch", "moveselected", moveSelectedLua);
+    HyprlandAPI::addLuaFunction(PHANDLE, "hyprswitch", "drag", dragLua);
+    HyprlandAPI::addLuaFunction(PHANDLE, "hyprswitch", "drop", dropLua);
+    HyprlandAPI::addLuaFunction(PHANDLE, "hyprswitch", "cards", cardsLua);
 
     static auto keyListener = Event::bus()->m_events.input.keyboard.key.listen([](IKeyboard::SKeyEvent ev, Event::SCallbackInfo& info) { info.cancelled = onKey(ev); });
 
@@ -1018,11 +1278,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             return;
 
         if (dragged) {
-            const auto r = rowOf(hit);
-            if (r && st.dragEntry < st.entries.size())
-                moveEntry(st.dragEntry, st.rows[*r].key); // reloads and repaints
-            else
-                damage();
+            drop(st.dragEntry, dropAt());
+            damage();
             return;
         }
         if (!(hit == press))

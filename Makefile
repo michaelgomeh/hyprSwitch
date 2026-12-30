@@ -15,14 +15,15 @@ TARGET = hyprSwitch.so
 
 all: $(TARGET)
 
-$(TARGET): $(SRC) matching.hpp icons.hpp
+$(TARGET): $(SRC) matching.hpp icons.hpp drop.hpp
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(EXTRA_FLAGS) $(INCLUDES) $(SRC) -o $@ $(LIBS)
 
 test:
 	g++ -std=c++20 -Wall -Wextra test_matching.cpp -o test_matching && ./test_matching && rm -f test_matching
 	g++ -std=c++20 -Wall -Wextra test_icons.cpp -o test_icons && ./test_icons && rm -f test_icons
+	g++ -std=c++20 -Wall -Wextra test_drop.cpp -o test_drop && ./test_drop && rm -f test_drop
 
 clean:
-	rm -f ./$(TARGET) test_matching test_icons
+	rm -f ./$(TARGET) test_matching test_icons test_drop
 
 .PHONY: all test clean

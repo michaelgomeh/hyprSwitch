@@ -10,7 +10,7 @@ to narrow it down. When one window is left it is focused and the grid closes.
 - Backspace removes a letter, Esc or a click cancels.
 - Enter opens the highlighted card (the first one at first). Tab, Shift+Tab and the arrow keys move the highlight.
 - Several windows of the same app (two kitty windows): they all stay in the grid and get number badges.
-  Press `1` to `9` to open that card, or move the highlight and press Enter. Cards are ordered most recently used first.
+  Press `1` to `9` to open that card, or move the highlight and press Enter. Cards are in screen order (floating windows last).
 - A key that would match nothing is ignored.
 - Matching uses the start of each word in the app's class name. Window titles are only
   consulted when nothing matches by class.
@@ -21,11 +21,15 @@ to narrow it down. When one window is left it is focused and the grid closes.
 - Special workspaces appear as "Hidden · name" rows; focusing a window there reveals it.
 - Hover a card to select it (same as the arrow keys), click to open it.
 - Each card has a `×` button that closes its window.
-- Drag a card onto another workspace row to move the window there. Click a row header to switch to that workspace.
+- Each row mirrors the workspace: cards go left to right like the windows do, and windows sharing a column are stacked top over bottom.
+- Drag a card onto the middle of another to stack the two top-bottom (upper half: above it, lower half: below it).
+- Drag to the side of a card or the gap between cards: a vertical accent bar shows where the window goes.
+  Rearranging needs the `scrolling` layout; in other layouts, and for floating windows, dragging only changes workspace.
+- Drag a card onto another workspace's header or empty space to move the window there. Click a row header to switch to that workspace.
 - `+ New workspace` adds an empty row (next free number). Drop a window on it or click its header and Hyprland creates the workspace.
 - Clicking outside the panel dismisses it, as does Esc.
 
-Scripting helpers: `hl.plugin.hyprswitch.`.newworkspace()`, `.moveselected("2")`.
+Scripting helpers: `hl.plugin.hyprswitch.newworkspace()`, `.moveselected("2")`, `.cards()`, `.drag(n, x, y)`, `.drop()`.
 
 Windows on special workspaces are listed as "hidden (special:name)" and focusing them reveals them.
 Hyprland has no real minimize state, so this is what "minimized" means here.
